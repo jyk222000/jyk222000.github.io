@@ -23,6 +23,8 @@ _차이는 커널을 따로 갖느냐, 함께 쓰느냐_
 
 컨테이너에 들어 있는 것은 앱과 라이브러리, 실행 파일뿐이다. "Ubuntu 컨테이너"에도 Ubuntu의 파일만 있을 뿐 커널은 없다.
 
+그렇다면 VM은 필요 없을까? 그렇지 않다. 실제로는 **VM 위에 컨테이너**를 올리는 구성이 많다. VM으로 서버를 나눠 보안 경계를 만들고, 그 안에서 컨테이너로 애플리케이션을 배포한다. AWS의 EC2에 도커를 설치하는 것이 바로 이 구조다.
+
 ## 이미지와 컨테이너
 
 - **이미지**: 앱과 실행에 필요한 파일을 묶은 **읽기 전용** 패키지
@@ -33,7 +35,23 @@ _이미지는 공유하고, 바뀐 내용만 컨테이너마다 따로 쓴다_
 
 이미지는 여러 **레이어**로 되어 있다. `docker pull`을 할 때 `Already exists`가 나오는 것은 이미 가진 레이어를 다시 받지 않기 때문이다. 실행할 때는 OverlayFS가 레이어들을 하나의 디렉터리처럼 합쳐 보여 준다.
 
-컨테이너 안에서 만든 파일은 쓰기 레이어에 저장된다. **중지만 하면 남아 있지만 삭제하면 사라진다.** 데이터를 남기려면 [볼륨](/posts/docker-04-resource-volume/)을 써야 한다.
+컨테이너 안에서 만든 파일은 쓰기 레이어에 저장된다. **중지만 하면 남아 있지만 삭제하면 사라진다.** 데이터를 남기려면 [볼륨](/posts/docker-08-volume/)을 써야 한다.
+
+### 프로세스라는 증거
+
+컨테이너를 띄우고 **호스트에서** 프로세스 목록을 보면 그대로 보인다.
+
+```bash
+docker run -d --name myweb-host --net=host nginx:1.31.10
+ps -ef | grep nginx
+# root   2258215  2258190  nginx: master process nginx -g daemon off;
+# uuidd  2258253  2258215  nginx: worker process
+
+docker rm -f myweb-host
+ps -ef | grep nginx        # 사라졌다
+```
+
+VM이라면 호스트에서는 가상머신 프로세스 하나만 보이고 안에서 무엇이 도는지 알 수 없다. 컨테이너는 호스트 커널이 직접 실행하는 프로세스라서 번호까지 붙어 있다.
 
 ## 격리는 커널이 만든다
 
@@ -60,6 +78,14 @@ date         # UTC
 
 시간이 UTC로 나오는 것은 격리 때문이 아니라 이미지의 시간대 설정이 UTC라서다. 시각 자체는 호스트와 같다. 로그 시간을 맞추려면 `-e TZ=Asia/Seoul`(이미지에 tzdata가 있을 때)이나 `/etc/localtime` 마운트를 쓴다.
 
+직접 확인하는 방법도 있다. 호스트에서 본 프로세스와 컨테이너 안의 프로세스가 서로 다른 namespace에 속해 있는지 비교하면 된다.
+
+```bash
+sudo ls -l /proc/1/ns/net                                             # 호스트
+sudo ls -l /proc/$(docker inspect -f '{{.State.Pid}}' myweb)/ns/net   # 컨테이너
+# net:[4026531840] 과 net:[4026532573] 처럼 번호가 다르다
+```
+
 ## docker run을 하면 일어나는 일
 
 ![docker CLI에서 dockerd, containerd, runc를 거쳐 커널이 컨테이너를 만드는 순서](/assets/img/posts/docker-engine-flow.svg){: w="800" h="210" }
@@ -73,7 +99,7 @@ Ubuntu 서버에 공식 문서의 절차대로 설치하고 두 가지를 더 �
 
 **1. 도커 전용 디스크**
 
-이미지와 컨테이너 데이터는 `/var/lib/docker`에 쌓인다. 여기가 가득 차서 OS까지 멈추지 않도록 별도 디스크를 xfs로 포맷해 마운트했다. 방법은 [Linux 6편](/posts/linux-06-package-disk-raid/)과 같다.
+이미지와 컨테이너 데이터는 `/var/lib/docker`에 쌓인다. 여기가 가득 차서 OS까지 멈추지 않도록 별도 디스크를 xfs로 포맷해 마운트했다. 방법은 [Linux 14편](/posts/linux-14-disk-raid-swap/)과 같다.
 
 **2. sudo 없이 사용하기**
 

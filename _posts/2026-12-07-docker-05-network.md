@@ -1,11 +1,36 @@
 ---
-title: "[Docker 3] 네트워크: docker0부터 로드밸런서까지"
-date: 2026-12-08 20:00:00 +0900
+title: "[Docker 5] 도커 네트워크: docker0, veth, 이름으로 통신하기"
+date: 2026-12-07 20:00:00 +0900
 categories: [Container, Docker]
-tags: [docker, network, bridge, nginx, haproxy, load-balancing]
-description: "포트 요청이 컨테이너에 닿는 과정, 사용자 정의 네트워크, nginx·HAProxy 부하 분산, 3-tier 분리"
+tags: [docker, network, bridge, veth, iptables, dns]
+description: "포트 요청이 컨테이너에 닿는 과정과 사용자 정의 네트워크, 3-tier 분리"
 render_with_liquid: false
 ---
+
+## 기본으로 있는 네트워크
+
+```bash
+docker network ls
+# NAME      DRIVER    SCOPE
+# bridge    bridge    local
+# host      host      local
+# none      null      local
+```
+
+| 드라이버 | 특징 |
+| --- | --- |
+| `bridge` | 기본값. 호스트 안의 가상 스위치에 연결 |
+| `host` | 호스트의 네트워크를 그대로 사용. 격리와 포트 매핑이 없음 |
+| `none` | 네트워크 없음. `lo`만 존재 |
+| `overlay` | 여러 호스트에 걸친 네트워크. Swarm에서 사용 |
+
+`docker0`은 **가상 스위치이면서 게이트웨이**다. 같은 네트워크의 컨테이너끼리는 MAC 주소로 넘겨주고(2계층), 밖으로 나가는 패킷은 호스트가 IP를 보고 보낸다(3계층).
+
+```bash
+ip addr show docker0          # inet 172.17.0.1/16
+ip route | grep docker0       # 172.17.0.0/16 dev docker0
+bridge link                   # 브리지에 꽂힌 veth 목록
+```
 
 ## 요청은 어떻게 컨테이너까지 갈까
 
@@ -40,6 +65,18 @@ docker exec myos cat /sys/class/net/eth0/iflink      # 144
 cat /sys/class/net/veth7c8341d/ifindex               # 144 → 짝
 ```
 
+### host 네트워크로 비교하기
+
+`--net=host`로 띄우면 80번 포트를 `docker-proxy`가 아니라 nginx가 직접 잡고 있다.
+
+```bash
+docker run -d --name web-host --net=host nginx:1.31.10
+sudo ss -ntlp | grep ':80 '
+# LISTEN 0.0.0.0:80  users:(("nginx",pid=2258215,...))
+```
+
+주소 변환이 없어 조금 더 빠르지만, 같은 포트를 쓰는 컨테이너를 두 개 띄울 수 없고 격리도 사라진다. 특별한 이유가 없으면 쓰지 않는다.
+
 ## 사용자 정의 네트워크
 
 기본 `docker0`에서는 컨테이너 이름으로 통신할 수 없다. 직접 네트워크를 만들면 도커의 내장 DNS(`127.0.0.11`)가 이름을 IP로 바꿔 준다.
@@ -62,6 +99,40 @@ docker run -itd --name net2 --net vswitch-net --ip 172.30.1.100 ubuntu:24.04
 
 실습에서 `172.200.1.0/24`도 썼는데, 사설 대역은 `172.16.0.0`–`172.31.255.255`까지다. 실제 인터넷 주소와 겹치지 않게 10.x, 172.16–31.x, 192.168.x(RFC 1918) 안에서 고른다.
 
+### 이름을 찾는 순서
+
+컨테이너 안에서 `ping c2`를 하면 이런 일이 일어난다.
+
+1. 컨테이너의 `/etc/resolv.conf`에 적힌 `127.0.0.11`로 묻는다.
+2. 도커의 내장 DNS가 **같은 네트워크**에 있는 컨테이너 이름 중에서 찾는다.
+3. 없으면 호스트가 쓰는 외부 DNS에 물어본다.
+
+같은 네트워크에 있어야만 찾을 수 있다는 점이 중요하다. 이름을 모르겠다는 오류가 나면 두 컨테이너가 같은 네트워크에 있는지부터 본다.
+
+이름과 주소를 직접 넣어 줄 수도 있다.
+
+```bash
+docker run -it --rm --add-host=hostos01:192.168.56.101 --dns=8.8.8.8 ubuntu:24.04 bash
+cat /etc/hosts          # 192.168.56.101  hostos01
+cat /etc/resolv.conf    # nameserver 8.8.8.8
+```
+
+### 실행 중인 컨테이너를 다른 네트워크에 연결하기
+
+```bash
+docker network connect myweb-net add-net
+docker exec add-net ip addr
+# 2: eth0@if65  inet 172.17.0.6/16
+# 3: eth1@if67  inet 172.21.0.2/16      ← NIC가 하나 늘었다
+
+docker network rm myweb-net
+# Error: network myweb-net has active endpoints
+docker network disconnect myweb-net add-net
+docker network rm myweb-net
+```
+
+컨테이너가 연결된 네트워크는 지울 수 없다. 먼저 연결을 끊어야 한다.
+
 ## 네트워크 분리: 3-tier
 
 웹이 DB에 직접 접근할 이유는 없다. 네트워크를 나누면 구조로 막을 수 있다.
@@ -81,74 +152,15 @@ docker exec web-tier ping -c 1 was-tier        # 성공
 docker exec web-tier ping -c 1 db-tier         # unknown host
 ```
 
-## 부하 분산
-
-### 1. 도커 DNS만으로
-
-여러 컨테이너에 같은 별칭을 주면 DNS가 여러 IP를 돌려준다.
-
-```bash
-for i in 1 2 3; do
-  docker run -itd --name node$i --net mynet --net-alias tg-net nginx:alpine
-done
-```
-
-간단하지만 상태 확인이나 세밀한 분배는 할 수 없다.
-
-### 2. nginx 리버스 프록시
-
-```nginx
-events {}
-http {
-  upstream backend {
-    # 기본은 라운드 로빈. least_conn; 이나 ip_hash; 로 변경
-    server api1:5001;
-    server api2:5002;
-    server api3:5003;
-  }
-  server {
-    listen 80;
-    location / {
-      proxy_pass http://backend;
-      proxy_set_header Host $host;
-      proxy_set_header X-Real-IP $remote_addr;
-    }
-  }
-}
-```
-{: file="nginx.conf" }
-
-VM에 설치한 nginx의 설정을 컨테이너로 옮겼더니 접속이 되지 않았다. 설정에 있던 `127.0.0.1`이 문제였다. **컨테이너 안의 localhost는 호스트가 아니라 컨테이너 자신**이다. 실습에서는 `172.17.0.1`(docker0)로 바꿔 해결했고, 같은 사용자 정의 네트워크에 두고 이름으로 부르는 방법이 더 깔끔하다.
-
-| 알고리즘 | 특징 |
-| --- | --- |
-| round robin | 차례대로 |
-| least_conn | 연결이 적은 서버로. 처리 시간이 들쭉날쭉할 때 |
-| ip_hash | 같은 사용자는 같은 서버로 (세션 유지) |
-
-### 3. HAProxy
+각 컨테이너의 라우팅 표를 보면 구조가 그대로 드러난다.
 
 ```text
-defaults
-  mode http
-  timeout connect 5s
-  timeout client  50s
-  timeout server  50s
-
-frontend http-in
-  bind *:80
-  default_backend echo
-
-backend echo
-  balance roundrobin
-  server web1 echo-web1:8080 check
-  server web2 echo-web2:8080 check
+web-tier   172.21.0.0/16  eth0                          ← front-net만
+was-tier   172.21.0.0/16  eth1 , 172.22.0.0/16  eth0    ← 양쪽 모두
+db-tier    172.22.0.0/16  eth0                          ← back-net만
 ```
-{: file="haproxy.cfg" }
 
-`check`를 붙이면 응답하지 않는 서버를 자동으로 제외한다. L4(IP·포트)와 L7(HTTP) 모두 지원하고 통계 화면도 있다. 설정을 고친 뒤 접속이 안 돼 확인해 보니 HAProxy 컨테이너가 `Exited (1)`이었다. 재시작하기 전에 `haproxy -c -f haproxy.cfg`로 문법을 검사하면 막을 수 있다.
-
-로드밸런서가 한 대뿐이면 그것이 죽을 때 전체가 멈춘다. `keepalived`로 두 대를 묶어 가상 IP를 넘겨받게 하면 이 문제를 줄일 수 있다.
+`web-tier`에서는 `db-tier`라는 **이름조차 찾을 수 없다.** 웹 서버가 뚫려도 DB로 바로 갈 길이 없는 것이다. AWS에서 웹은 퍼블릭 서브넷에, DB는 프라이빗 서브넷에 두는 것과 같은 생각이다.
 
 ## 문제가 생기면 보는 순서
 

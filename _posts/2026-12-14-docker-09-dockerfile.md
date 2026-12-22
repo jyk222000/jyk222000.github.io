@@ -1,9 +1,9 @@
 ---
-title: "[Docker 5] Dockerfile 경량화와 보안, Docker Compose"
-date: 2026-12-15 20:00:00 +0900
+title: "[Docker 9] Dockerfile: 작고 안전한 이미지 만들기"
+date: 2026-12-14 20:00:00 +0900
 categories: [Container, Docker]
-tags: [docker, dockerfile, multi-stage, trivy, compose]
-description: "작고 안전한 이미지를 만드는 방법과 여러 컨테이너를 Compose로 한 번에 띄우기"
+tags: [docker, dockerfile, multi-stage, trivy, dive]
+description: "명령별 차이와 캐시, 이미지 크기 줄이기, 취약점 검사까지"
 render_with_liquid: false
 ---
 
@@ -54,6 +54,36 @@ docker build --no-cache -t myweb:4.0 .           # 캐시 없이
 | `php5 has no installation candidate` | Ubuntu 24.04에는 php5가 없음 |
 | `requires 1 argument` | `docker build` 끝의 `.`을 빠뜨림 |
 
+### 이미지를 만드는 두 가지 방법
+
+컨테이너 안에서 이것저것 설치한 뒤 `docker commit`으로 저장할 수도 있다. 빠르지만 무엇을 했는지 기록이 없다. Dockerfile은 **만드는 과정을 코드로 남긴다.** Git으로 관리하고, 리뷰하고, 언제든 다시 만들 수 있다. 서버 설정을 코드로 관리하는 IaC(Infrastructure as Code)와 같은 생각이다.
+
+### 캐시가 깨지는 지점
+
+```text
+[1/4] FROM python:3.12-slim
+[2/4] COPY requirements.txt .                 CACHED
+[3/4] RUN pip install -r requirements.txt     CACHED
+[4/4] COPY . .                                ← 소스를 고쳤으므로 여기부터 다시
+```
+
+위에서부터 비교하다가 바뀐 단계를 만나면 **그 아래는 모두 다시** 실행한다. 그래서 잘 바뀌지 않는 것을 위에, 자주 바뀌는 것을 아래에 둔다.
+
+### CMD와 ENTRYPOINT 비교
+
+```dockerfile
+ENTRYPOINT ["python"]
+CMD ["./app/py_app.py"]
+```
+
+```bash
+docker run py_flask:1.0                    # python ./app/py_app.py
+docker run py_flask:1.0 --version          # python --version        (CMD만 바뀜)
+docker run --entrypoint sh -it py_flask:1.0   # 문제를 살펴볼 때 셸로 들어가기
+```
+
+`CMD nginx -g ...`처럼 대괄호 없이 쓰면 `/bin/sh -c`를 거쳐 실행된다. 그러면 PID 1이 셸이 되어 종료 신호가 앱에 전달되지 않을 수 있다. **대괄호 형식**을 쓴다.
+
 ## 이미지를 작게
 
 작은 이미지는 받는 시간이 짧고, 들어 있는 프로그램이 적어 취약점도 줄어든다.
@@ -85,6 +115,42 @@ CMD ["/gostart"]
 
 Go로 만든 작은 웹 앱의 최종 이미지가 9.81MB였다. 레이어별로 낭비된 공간은 `dive`로 확인할 수 있다.
 
+### 크기를 줄인 실제 예
+
+Flask 이미지가 734MB나 됐다. `history`로 원인을 찾았다.
+
+```text
+RUN apk add --update build-base ...      450MB     ← 컴파일 도구
+RUN pip install -r requirements.txt      16.8MB
+```
+
+앱은 17MB인데 설치할 때만 필요한 컴파일러가 450MB였다. 빌드 단계와 실행 단계를 나누면 결과만 가져올 수 있다.
+
+```dockerfile
+FROM python:3.12-alpine AS builder
+RUN apk add --no-cache build-base
+COPY app/requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+FROM python:3.12-alpine
+WORKDIR /py_app
+COPY --from=builder /install /usr/local
+COPY app ./app
+EXPOSE 9000
+CMD ["python", "./app/py_app.py"]
+```
+
+### dive로 낭비 찾기
+
+`dive`는 레이어마다 어떤 파일이 추가되고 지워졌는지 보여 준다.
+
+```bash
+docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock \
+  wagoodman/dive:latest myweb:5.0
+```
+
+앞 레이어에서 추가한 파일을 뒤에서 지우면 "낭비된 공간"으로 표시된다. 설치와 삭제를 같은 `RUN`에 넣어야 한다는 말을 눈으로 확인할 수 있다.
+
 ## 이미지를 안전하게
 
 ```dockerfile
@@ -105,65 +171,22 @@ trivy image --severity HIGH,CRITICAL myweb:5.0-sec
 
 이미지에 비밀번호를 넣지 않는 것도 중요하다. `ENV`나 `ARG`로 넣은 값은 `docker history`와 `inspect`로 볼 수 있다.
 
-## Docker Compose
-
-컨테이너가 두세 개만 되어도 `docker run`을 순서대로 치기 번거롭다. Compose는 전체 구성을 YAML 파일 하나에 적는다.
-
-```yaml
-services:
-  mydb:
-    image: mysql:8.0-debian
-    restart: always
-    environment:
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
-      MYSQL_DATABASE: wordpress
-      MYSQL_USER: wordpress
-      MYSQL_PASSWORD: ${DB_PASSWORD}
-    volumes:
-      - mydb_data:/var/lib/mysql
-    networks: [backend-net]
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      interval: 5s
-      retries: 10
-
-  myweb:
-    image: wordpress:latest
-    restart: always
-    depends_on:
-      mydb:
-        condition: service_healthy
-    ports: ["8888:80"]
-    environment:
-      WORDPRESS_DB_HOST: mydb:3306
-      WORDPRESS_DB_NAME: wordpress
-      WORDPRESS_DB_USER: wordpress
-      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
-    volumes:
-      - myweb_data:/var/www/html
-    networks: [frontend-net, backend-net]
-
-networks:
-  frontend-net:
-  backend-net:
-
-volumes:
-  mydb_data:
-  myweb_data:
-```
-{: file="docker-compose.yaml" }
-
-비밀번호는 같은 폴더의 `.env`에 두고 Git에는 올리지 않는다.
+### 실행할 때도 권한을 줄인다
 
 ```bash
-docker compose up -d       # 네트워크, 볼륨, 컨테이너를 한 번에
-docker compose ps
-docker compose logs -f
-docker compose down        # 컨테이너와 네트워크 삭제. 볼륨은 유지 (-v를 붙이면 볼륨도 삭제)
+docker run -d --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges \
+  -p 8080:8080 myweb:5.1-sec
 ```
 
-서비스 이름이 곧 호스트명이라 `mydb:3306`으로 바로 연결된다.
+- `--read-only`: 컨테이너 안의 파일을 바꿀 수 없게 한다. 필요한 곳만 `--tmpfs`로 연다.
+- `--cap-drop ALL`: root의 세부 권한을 모두 뺀다. 꼭 필요한 것만 `--cap-add`로 더한다.
+- `--privileged`는 격리를 거의 없애는 옵션이므로 쓰지 않는다.
 
-3-tier 실습에서는 백엔드가 `unable to reconnect to mongodb`를 남기고 한 번 재시작했다. DB가 준비되기 전에 먼저 뜬 것이다. `depends_on`만 쓰면 **시작 순서**만 맞추고 준비될 때까지 기다리지는 않는다. 그래서 위 예시에는 `healthcheck`와 `condition: service_healthy`를 넣었다.
+### 안전한 이미지 체크리스트
 
-Compose는 서버 한 대에서 쓰는 도구다. 여러 서버에 배포하려면 [Swarm](/posts/docker-06-swarm/)이나 쿠버네티스가 필요하다.
+- [ ] 공식 이미지나 출처가 분명한 이미지를 쓰는가
+- [ ] 태그를 `latest`가 아닌 버전으로 고정했는가
+- [ ] `USER`로 일반 사용자를 지정했는가
+- [ ] `.dockerignore`에 `.env`, `.git`이 있는가
+- [ ] 취약점 검사를 통과했는가

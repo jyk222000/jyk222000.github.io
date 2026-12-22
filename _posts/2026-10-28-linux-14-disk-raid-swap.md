@@ -1,65 +1,24 @@
 ---
-title: "[Linux 6] 패키지, 디스크 마운트, RAID, swap 추가"
+title: "[Linux 14] 디스크 마운트, RAID, swap 추가"
 date: 2026-10-28 20:00:00 +0900
 categories: [Linux, 리눅스 운영]
-tags: [linux, dnf, mount, fstab, raid, swap]
-description: "rpm과 dnf의 차이, 폐쇄망 저장소, 디스크 추가와 RAID 10 장애 테스트, swap 늘리기"
+tags: [linux, mount, fstab, filesystem, raid, swap]
+description: "디스크를 추가해 마운트하고, RAID 10을 고장 내 보고, swap을 늘리기"
 render_with_liquid: false
 ---
 
-## 패키지 설치 방법 세 가지
+## 파일 시스템 고르기
 
-| 방법 | 특징 |
+포맷은 디스크의 블록을 어떤 규칙으로 쓸지 정하는 일이고, 그 규칙이 **파일 시스템**이다.
+
+| 파일 시스템 | 특징 |
 | --- | --- |
-| 소스 컴파일 | `./configure` → `make` → `make install`. 옵션을 세밀하게 조정 |
-| `rpm` | 파일 하나를 설치. 의존성은 직접 해결 |
-| `dnf` / `yum`, `apt` | 저장소에서 의존성까지 자동 설치 |
+| ext4 | 오래 쓰여 안정적. 크기를 줄일 수도 있다 |
+| xfs | 큰 파일과 병렬 쓰기에 강하다. Rocky 기본값. 줄이기는 불가 |
+| NTFS | Windows |
+| NFS | 네트워크로 다른 서버의 디렉터리를 마운트 (2049 포트) |
 
-```bash
-rpm -qa | grep sysstat    # 설치 여부
-rpm -ql sysstat           # 설치된 파일 목록
-rpm -qi sysstat           # 패키지 정보
-```
-
-### 버전 고정
-
-운영 서버에서 무심코 `dnf update`를 하면 협의된 버전이 바뀔 수 있다. 중요한 패키지는 고정해 둔다.
-
-```bash
-dnf -y install python3-dnf-plugin-versionlock
-dnf versionlock add httpd
-dnf versionlock list
-```
-
-단, 고정한 패키지는 보안 패치도 받지 못하므로 따로 챙겨야 한다.
-
-### 인터넷이 없는 환경: 로컬 저장소
-
-폐쇄망에서는 설치 ISO를 저장소로 쓴다.
-
-```bash
-mkdir -p /mnt/localrepo
-mount /dev/sr0 /mnt/localrepo
-```
-
-```ini
-[ISO_BaseOS]
-name=Local BaseOS
-baseurl=file:///mnt/localrepo/BaseOS
-enabled=1
-gpgcheck=1
-gpgkey=file:///mnt/localrepo/RPM-GPG-KEY-Rocky-10
-
-[ISO_AppStream]
-name=Local AppStream
-baseurl=file:///mnt/localrepo/AppStream
-enabled=1
-gpgcheck=1
-gpgkey=file:///mnt/localrepo/RPM-GPG-KEY-Rocky-10
-```
-{: file="/etc/yum.repos.d/local.repo" }
-
-기존 인터넷 저장소 파일은 다른 곳으로 옮겼다. 남겨 두면 접속을 시도하느라 느려지거나 오류가 나고, 패키지가 정말 로컬에서 설치됐는지도 구분할 수 없기 때문이다.
+성능을 위해서는 운영체제, 애플리케이션 데이터, 로그가 서로 다른 디스크를 쓰는 것이 좋다. 한 디스크에 읽기와 쓰기가 몰리는 것을 핫스폿이라고 한다.
 
 ## 디스크 추가하기
 
@@ -83,6 +42,33 @@ UUID=<blkid로 확인한 값>  /volume1  ext4  defaults  0 0
 `/dev/sdb1` 대신 UUID를 쓰는 이유는 디스크를 추가하거나 순서가 바뀌면 장치 이름이 달라질 수 있어서다. `fstab`에 오타가 있으면 부팅이 멈출 수 있으므로 **재부팅 전에 `mount -a`로 검증**한다.
 
 파일 시스템은 용도에 따라 고른다. Rocky의 기본값은 xfs이고, 이후 Docker 전용 디스크(`/var/lib/docker`)도 xfs로 만들었다.
+
+새 디스크를 붙인 뒤 단계별로 `lsblk`가 어떻게 바뀌는지 보면 지금 어디까지 했는지 알 수 있다.
+
+```text
+sdb      8:16   0   10G  0 disk                 ← 장착만 함
+└─sdb1   8:17   0   10G  0 part                 ← fdisk로 파티션 생성
+└─sdb1   8:17   0   10G  0 part /volume1        ← 마운트 완료
+```
+
+### fstab의 여섯 칸
+
+| 칸 | 의미 |
+| --- | --- |
+| 1 | 장치 (UUID 권장, 따옴표 없이) |
+| 2 | 마운트할 디렉터리 |
+| 3 | 파일 시스템 종류 |
+| 4 | 옵션 (`defaults`, `ro`, `noexec` 등) |
+| 5 | dump 백업 여부. 보통 0 |
+| 6 | 부팅 시 검사 순서. 0은 검사 안 함 |
+
+옵션만 바꿨다면 떼었다 붙일 필요 없이 `mount -o remount /volume1`로 적용한다. 떼어 낼 때 `target is busy`가 나오면 그 디렉터리를 쓰는 프로세스가 있는 것이니 `lsof +D /volume1`로 찾는다.
+
+```bash
+mount | grep -E 'ext4|xfs'
+# /dev/sda2 on / type ext4 (rw,relatime,seclabel)
+# /dev/sda3 on /DATA type xfs (rw,relatime,seclabel,...)
+```
 
 ## RAID
 
@@ -114,6 +100,9 @@ mdadm --add /dev/md0 /dev/sdc            # 새 디스크로 교체 → 자동 �
 
 디스크가 하나 빠져도 파일이 그대로 읽히고, 다시 넣으면 복구가 진행되는 것까지 확인했다.
 
+> RAID는 백업이 아니다. 실수로 지운 파일은 모든 디스크에서 동시에 지워지고, 랜섬웨어도 막지 못한다. 디스크 고장에 대비하는 기술일 뿐이라 백업은 따로 해야 한다.
+{: .prompt-warning }
+
 ## swap 늘리기
 
 메모리가 바닥나면 커널의 **OOM Killer**가 프로세스를 골라 강제 종료한다. 대응은 프로세스 튜닝 → 자원 제한 → swap 추가 → 메모리 증설 순으로 검토한다.
@@ -134,3 +123,23 @@ swapon --show
 ```
 
 여기까지는 재부팅하면 사라진다. 계속 쓰려면 `/etc/fstab`에 `/swapfile none swap defaults 0 0`을 추가한다.
+
+### 디스크로 추가하는 방법
+
+계획된 점검 시간에 8GB 디스크를 추가해 swap으로 썼다.
+
+```bash
+fdisk /dev/sdc
+# n → p → 1 → Enter → Enter      파티션 생성
+# t → 82                          종류를 Linux swap으로
+# p → w                           확인 후 저장
+partprobe                         # 바뀐 파티션 표 다시 읽기
+mkswap /dev/sdc1
+swapon /dev/sdc1
+swapon --show
+# NAME      TYPE      SIZE USED PRIO
+# /dev/sda5 partition   8G   0B   -2
+# /dev/sdc1 partition   8G   0B   -3
+```
+
+`PRIO`가 큰 쪽부터 쓴다. 재부팅해도 유지되도록 `/etc/fstab`에 `UUID=<값> none swap defaults 0 0`을 추가한 뒤, `free -m`으로 합계가 16GB가 된 것을 확인했다. 여기에 4GB 파일까지 더해 20GB로 늘려 봤다.
