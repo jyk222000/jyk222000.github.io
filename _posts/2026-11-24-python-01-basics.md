@@ -1,7 +1,7 @@
 ---
 title: "[Python 1] 자료형과 제어문, 그리고 실습에서 만난 버그들"
 date: 2026-11-24 20:00:00 +0900
-categories: [Python, 기초]
+categories: [Python, 파이썬 기초]
 tags: [python, list, dict, deque, exception]
 description: "문자열, 리스트, 딕셔너리와 반복문을 로그 분석·주문 예제로 익히고, 자주 낸 실수를 정리"
 render_with_liquid: false

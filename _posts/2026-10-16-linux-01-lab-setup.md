@@ -1,7 +1,7 @@
 ---
 title: "[Linux 1] 실습 서버 만들기: VM, 네트워크, SSH"
 date: 2026-10-16 20:00:00 +0900
-categories: [Linux, 기초]
+categories: [Linux, 리눅스 기초]
 tags: [linux, virtualbox, network, ssh, osi]
 description: "VirtualBox에 Rocky Linux 서버 3대를 만들고, 내부·외부 네트워크를 나눠 SSH로 접속하기까지의 정리"
 render_with_liquid: false

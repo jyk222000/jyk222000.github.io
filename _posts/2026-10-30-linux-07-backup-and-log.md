@@ -1,7 +1,7 @@
 ---
 title: "[Linux 7] 백업 자동화와 로그 분석"
 date: 2026-10-30 20:00:00 +0900
-categories: [Linux, 운영]
+categories: [Linux, 리눅스 운영]
 tags: [linux, backup, tar, log, rsyslog, awk]
 description: "tar와 cron, Slack으로 백업을 자동화하고, 로그를 모아 분석하고 대응하기"
 render_with_liquid: false

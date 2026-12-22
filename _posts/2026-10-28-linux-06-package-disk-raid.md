@@ -1,7 +1,7 @@
 ---
 title: "[Linux 6] 패키지, 디스크 마운트, RAID, swap 추가"
 date: 2026-10-28 20:00:00 +0900
-categories: [Linux, 운영]
+categories: [Linux, 리눅스 운영]
 tags: [linux, dnf, mount, fstab, raid, swap]
 description: "rpm과 dnf의 차이, 폐쇄망 저장소, 디스크 추가와 RAID 10 장애 테스트, swap 늘리기"
 render_with_liquid: false

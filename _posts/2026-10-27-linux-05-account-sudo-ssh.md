@@ -1,7 +1,7 @@
 ---
 title: "[Linux 5] 부팅부터 계정, sudo, SSH 보안까지"
 date: 2026-10-27 20:00:00 +0900
-categories: [Linux, 운영]
+categories: [Linux, 리눅스 운영]
 tags: [linux, boot, account, sudo, ssh, security]
 description: "부팅 과정, 사용자·그룹 관리, sudo로 최소 권한 주기, SSH 접속 강화"
 render_with_liquid: false

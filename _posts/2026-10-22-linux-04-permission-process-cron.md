@@ -1,7 +1,7 @@
 ---
 title: "[Linux 4] 권한, 프로세스, 스케줄링"
 date: 2026-10-22 20:00:00 +0900
-categories: [Linux, 운영]
+categories: [Linux, 리눅스 운영]
 tags: [linux, permission, process, swap, cron]
 description: "chmod와 특수 권한, 프로세스와 시그널, swap, crontab으로 업무 자동화하기"
 render_with_liquid: false

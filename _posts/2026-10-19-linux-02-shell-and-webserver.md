@@ -1,7 +1,7 @@
 ---
 title: "[Linux 2] 셸 다루기와 웹 서버 띄우기"
 date: 2026-10-19 20:00:00 +0900
-categories: [Linux, 기초]
+categories: [Linux, 리눅스 기초]
 tags: [linux, bash, alias, apache, firewalld]
 description: "vi, 리다이렉션, alias, 셸 스크립트를 익히고 Apache 웹 서버를 방화벽 너머로 공개하기까지"
 render_with_liquid: false

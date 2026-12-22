@@ -1,7 +1,7 @@
 ---
 title: "[Linux 3] 파일 시스템: 블록, inode, 링크, 검색"
 date: 2026-10-20 20:00:00 +0900
-categories: [Linux, 기초]
+categories: [Linux, 리눅스 기초]
 tags: [linux, inode, find, grep, path]
 description: "inode로 이해하는 하드 링크와 심볼릭 링크, 그리고 find와 grep 활용"
 render_with_liquid: false
